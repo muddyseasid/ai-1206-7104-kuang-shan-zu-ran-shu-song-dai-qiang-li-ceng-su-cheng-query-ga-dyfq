@@ -1,9 +1,10 @@
-"""Top-level orchestrator wiring all 8 conveyor belt query modules and SQLite WAL store."""
+"""Top-level orchestrator wiring the conveyor belt query modules, rollback orders, and SQLite WAL store."""
 
 from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -19,6 +20,11 @@ from conveyor_belt_query.belt_term_lexer import BeltTermLexer
 from conveyor_belt_query.conveyor_recall_probe import ConveyorRecallProbe
 from conveyor_belt_query.cover_lexicon_hub import CoverLexiconHub
 from conveyor_belt_query.ply_strength_norm import CARCASS_UNKNOWN, PlyStrengthNormalizer
+from conveyor_belt_query.rollback_ticket import (
+    RecommendationHoldRegistry,
+    RollbackTicketRepository,
+    build_rollback_ticket,
+)
 from conveyor_belt_query.rubber_alias_tree import AliasEdge, RubberAliasTreeEngine
 
 
@@ -95,6 +101,15 @@ class ConveyorBeltEngine:
         self.receipt_log = BeltReceiptLogger(self.store)
         self.recall_probe = ConveyorRecallProbe()
 
+        # Rollback orders (回滚单) and the targeted recommendation-hold registry.
+        self.rollback_ticket_repo = RollbackTicketRepository(self.store)
+        self.recommendation_holds = RecommendationHoldRegistry()
+        self.recommendation_holds.load(self.rollback_ticket_repo.list_active_holds())
+
+        # Serializes config transitions (publish/rollback) against whole retrieval
+        # pipelines so a concurrent rewrite never observes a half-switched config.
+        self._config_lock = threading.RLock()
+
         # Wire downstream cache invalidation broadcast from cover_lexicon_hub.
         self.lexicon_hub.register_subscriber(
             "rubber_alias_tree",
@@ -160,23 +175,26 @@ class ConveyorBeltEngine:
         eval_utc: str | None = None,
     ) -> dict[str, Any]:
         """Evaluate antistatic & flame-retardant compliance for a query in mine_zone."""
-        lexed = self.lexer.lex(raw_query)
-        spec = self.normalizer.normalize(lexed)
-        active = self.lexicon_hub.get_active_edition()
-        windows = _to_safety_windows(self.lexicon_hub.get_safety_windows())
-        ts = eval_utc or utc_now_iso()
-        decision = self.safety_gate.evaluate(
-            spec=spec,
-            mine_domain=mine_zone,
-            windows=windows,
-            eval_timestamp=ts,
-            config_hash=active.config_hash,
-            surface_resistance_ohm=surface_resistance_ohm,
-        )
-        return {
-            "normalized_spec": spec.to_dict(),
-            "safety_decision": decision.to_dict(),
-        }
+        with self._config_lock:
+            lexed = self.lexer.lex(raw_query)
+            spec = self.normalizer.normalize(lexed)
+            snapshot = self.lexicon_hub.load_active_config_snapshot()
+            windows = _to_safety_windows(list(snapshot.windows))
+            ts = eval_utc or utc_now_iso()
+            decision = self.safety_gate.evaluate(
+                spec=spec,
+                mine_domain=mine_zone,
+                windows=windows,
+                eval_timestamp=ts,
+                config_hash=snapshot.config_hash,
+                surface_resistance_ohm=surface_resistance_ohm,
+            )
+            return {
+                "edition_version": snapshot.version_num,
+                "config_hash": snapshot.config_hash,
+                "normalized_spec": spec.to_dict(),
+                "safety_decision": decision.to_dict(),
+            }
 
     def rewrite_query(
         self,
@@ -188,87 +206,111 @@ class ConveyorBeltEngine:
         temperature: float | None = None,
         logits_override: Sequence[float] | None = None,
     ) -> dict[str, Any]:
-        """Run full pipeline: lex -> normalize -> safety gate -> rewrite DAG -> calibrate -> log."""
-        lexed = self.lexer.lex(raw_query)
-        spec = self.normalizer.normalize(lexed)
-        active = self.lexicon_hub.get_active_edition()
-        windows = _to_safety_windows(self.lexicon_hub.get_safety_windows())
-        edges = _to_alias_edges(active.payload.get("aliases", []))
-        ts = eval_utc or utc_now_iso()
+        """Run full pipeline: lex -> normalize -> safety gate -> rewrite DAG -> calibrate -> log.
 
-        decision = self.safety_gate.evaluate(
-            spec=spec,
-            mine_domain=mine_zone,
-            windows=windows,
-            eval_timestamp=ts,
-            config_hash=active.config_hash,
-            surface_resistance_ohm=surface_resistance_ohm,
-        )
+        The whole request is pinned to one ``ActiveConfigSnapshot`` (and serialized
+        against rollback/publish by ``_config_lock``): the alias edges, safety
+        windows, gate decision, rewrite tree and audit receipt all carry the same
+        ``config_hash``, so a concurrent rollback cannot mix two config versions.
+        """
+        with self._config_lock:
+            lexed = self.lexer.lex(raw_query)
+            spec = self.normalizer.normalize(lexed)
+            snapshot = self.lexicon_hub.load_active_config_snapshot()
+            windows = _to_safety_windows(list(snapshot.windows))
+            edges = _to_alias_edges(snapshot.payload.get("aliases", []))
+            ts = eval_utc or utc_now_iso()
 
-        require_fr = mine_zone in UNDERGROUND_GASSY_DOMAINS
-        rewrite_tree = self.alias_tree.build_rewrite_tree(
-            tokens=[t.text for t in lexed.tokens],
-            edges=edges,
-            config_hash=active.config_hash,
-            beam_width=beam_width,
-            require_flame_retardant=require_fr,
-        )
+            decision = self.safety_gate.evaluate(
+                spec=spec,
+                mine_domain=mine_zone,
+                windows=windows,
+                eval_timestamp=ts,
+                config_hash=snapshot.config_hash,
+                surface_resistance_ohm=surface_resistance_ohm,
+            )
 
-        # Derive domain logits from beam rewrite scores & recognized belt spec unless overridden.
-        if logits_override is not None:
-            candidate_items = [
-                (f"CAND-{idx + 1}", cand.rewritten_query, float(logits_override[idx]))
-                for idx, cand in enumerate(rewrite_tree.candidates)
-                if idx < len(logits_override)
-            ]
-            if not candidate_items:
+            # Rollback-derived targeted recommendation holds (term / grade-delta /
+            # coverage-vacuum scoped), evaluated against the same pinned config.
+            hold_verdict = self.recommendation_holds.match(
+                raw_query=raw_query,
+                normalized_query=lexed.normalized_query,
+                mine_domain=mine_zone,
+                eval_utc=ts,
+                flame_grade=spec.flame_grade,
+            )
+
+            require_fr = mine_zone in UNDERGROUND_GASSY_DOMAINS
+            rewrite_tree = self.alias_tree.build_rewrite_tree(
+                tokens=[t.text for t in lexed.tokens],
+                edges=edges,
+                config_hash=snapshot.config_hash,
+                beam_width=beam_width,
+                require_flame_retardant=require_fr,
+            )
+
+            # Derive domain logits from beam rewrite scores & recognized belt spec unless overridden.
+            if logits_override is not None:
                 candidate_items = [
-                    (f"OOD-{idx + 1}", f"item-{idx + 1}", float(val))
-                    for idx, val in enumerate(logits_override)
+                    (f"CAND-{idx + 1}", cand.rewritten_query, float(logits_override[idx]))
+                    for idx, cand in enumerate(rewrite_tree.candidates)
+                    if idx < len(logits_override)
                 ]
-        else:
-            spec_bonus = 2.6 if spec.carcass_type != CARCASS_UNKNOWN else -3.5
-            grade_bonus = 0.8 if spec.is_flame_retardant is True else 0.0
-            candidate_items = [
-                (
-                    f"RW-{idx + 1}",
-                    cand.rewritten_query,
-                    spec_bonus + grade_bonus + cand.length_normalized_score,
-                )
-                for idx, cand in enumerate(rewrite_tree.candidates)
-            ]
+                if not candidate_items:
+                    candidate_items = [
+                        (f"OOD-{idx + 1}", f"item-{idx + 1}", float(val))
+                        for idx, val in enumerate(logits_override)
+                    ]
+            else:
+                spec_bonus = 2.6 if spec.carcass_type != CARCASS_UNKNOWN else -3.5
+                grade_bonus = 0.8 if spec.is_flame_retardant is True else 0.0
+                candidate_items = [
+                    (
+                        f"RW-{idx + 1}",
+                        cand.rewritten_query,
+                        spec_bonus + grade_bonus + cand.length_normalized_score,
+                    )
+                    for idx, cand in enumerate(rewrite_tree.candidates)
+                ]
 
-        rank_result = self.calibrator.calibrate_and_rank(
-            candidate_items=candidate_items,
-            temperature=temperature,
-        )
+            rank_result = self.calibrator.calibrate_and_rank(
+                candidate_items=candidate_items,
+                temperature=temperature,
+            )
 
-        receipt = self.receipt_log.append_receipt(
-            event_type="BELT_QUERY_REWRITE",
-            config_hash=active.config_hash,
-            payload={
+            receipt = self.receipt_log.append_receipt(
+                event_type="BELT_QUERY_REWRITE",
+                config_hash=snapshot.config_hash,
+                payload={
+                    "normalized_query": lexed.normalized_query,
+                    "mine_zone": mine_zone,
+                    "spec_signature": spec.signature,
+                    "safety_action": decision.action,
+                    "allowed": decision.allowed,
+                    "is_ood": rank_result.is_ood,
+                    "top_rewrite": rank_result.candidates[0].label if rank_result.candidates else "",
+                    "edition_version": snapshot.version_num,
+                    "recommendation_suspended": hold_verdict.held,
+                    "matched_hold_ids": [h.hold_id for h in hold_verdict.matched_holds],
+                    "hold_reason_codes": list(hold_verdict.reason_codes),
+                },
+            )
+
+            hold_block = hold_verdict.to_dict()
+            return {
+                "edition_version": snapshot.version_num,
+                "config_hash": snapshot.config_hash,
                 "normalized_query": lexed.normalized_query,
-                "mine_zone": mine_zone,
-                "spec_signature": spec.signature,
-                "safety_action": decision.action,
-                "allowed": decision.allowed,
-                "is_ood": rank_result.is_ood,
-                "top_rewrite": rank_result.candidates[0].label if rank_result.candidates else "",
-                "edition_version": active.version_num,
-            },
-        )
-
-        return {
-            "edition_version": active.version_num,
-            "config_hash": active.config_hash,
-            "normalized_query": lexed.normalized_query,
-            "normalized_spec": spec.to_dict(),
-            "safety_decision": decision.to_dict(),
-            "rewrite_tree": rewrite_tree.to_dict(),
-            "rank_calibration": rank_result.to_dict(),
-            "receipt_hash": receipt.entry_hash,
-            "receipt_seq": receipt.seq_no,
-        }
+                "normalized_spec": spec.to_dict(),
+                "safety_decision": decision.to_dict(),
+                "recommendation_suspended": hold_verdict.held,
+                "recommendation_hold": hold_block,
+                "recommendation": hold_block,
+                "rewrite_tree": rewrite_tree.to_dict(),
+                "rank_calibration": rank_result.to_dict(),
+                "receipt_hash": receipt.entry_hash,
+                "receipt_seq": receipt.seq_no,
+            }
 
     def get_lexicon_state(self) -> dict[str, Any]:
         """Return active cover lexicon edition, history, safety windows, and cache stats."""
@@ -280,12 +322,26 @@ class ConveyorBeltEngine:
             "edition_history": [ed.to_dict() for ed in editions],
             "safety_window_count": len(windows),
             "safety_windows": windows,
+            "rollback_tickets": self.rollback_ticket_repo.list_tickets(limit=10),
+            "active_recommendation_holds": [h.to_dict() for h in self.recommendation_holds.all_active()],
             "downstream_caches": {
                 "rubber_alias_tree": self.alias_tree.cache_stats(),
                 "antistatic_gate": self.safety_gate.cache_stats(),
                 "belt_receipt_log": self.receipt_log.cache_stats(),
             },
         }
+
+    def list_rollback_tickets(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Return persisted rollback orders (newest first)."""
+        return self.rollback_ticket_repo.list_tickets(limit=limit)
+
+    def get_rollback_ticket(self, ticket_id: str) -> dict[str, Any] | None:
+        """Fetch one rollback order by ticket id."""
+        return self.rollback_ticket_repo.get_ticket(ticket_id)
+
+    def list_active_recommendation_holds(self) -> list[dict[str, Any]]:
+        """Return the currently enforced targeted recommendation holds."""
+        return [h.to_dict() for h in self.recommendation_holds.all_active()]
 
     def publish_lexicon(
         self,
@@ -297,28 +353,29 @@ class ConveyorBeltEngine:
         safety_windows: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Publish a new cover lexicon edition, invalidate downstream caches, and log receipt."""
-        transition = self.lexicon_hub.publish_edition(
-            expected_version=expected_version,
-            payload=payload,
-            author=author,
-            note=note,
-            edition_tag=edition_tag,
-            safety_windows=safety_windows,
-        )
-        receipt = self.receipt_log.append_receipt(
-            event_type="LEXICON_PUBLISH",
-            config_hash=transition.edition.config_hash,
-            payload={
-                "previous_version": transition.previous_version,
-                "new_version": transition.edition.version_num,
-                "edition_tag": transition.edition.edition_tag,
-                "invalidated_modules": list(transition.invalidated_modules),
-                "author": author,
-            },
-        )
-        out = transition.to_dict()
-        out["receipt_hash"] = receipt.entry_hash
-        return out
+        with self._config_lock:
+            transition = self.lexicon_hub.publish_edition(
+                expected_version=expected_version,
+                payload=payload,
+                author=author,
+                note=note,
+                edition_tag=edition_tag,
+                safety_windows=safety_windows,
+            )
+            receipt = self.receipt_log.append_receipt(
+                event_type="LEXICON_PUBLISH",
+                config_hash=transition.edition.config_hash,
+                payload={
+                    "previous_version": transition.previous_version,
+                    "new_version": transition.edition.version_num,
+                    "edition_tag": transition.edition.edition_tag,
+                    "invalidated_modules": list(transition.invalidated_modules),
+                    "author": author,
+                },
+            )
+            out = transition.to_dict()
+            out["receipt_hash"] = receipt.entry_hash
+            return out
 
     def rollback_lexicon(
         self,
@@ -326,28 +383,63 @@ class ConveyorBeltEngine:
         target_version: int,
         author: str,
         note: str = "",
+        assessment_utc: str | None = None,
     ) -> dict[str, Any]:
-        """Roll back active lexicon to target_version, invalidate caches, and log receipt."""
-        transition = self.lexicon_hub.rollback_edition(
-            expected_version=expected_version,
-            target_version=target_version,
-            author=author,
-            note=note,
-        )
-        receipt = self.receipt_log.append_receipt(
-            event_type="LEXICON_ROLLBACK",
-            config_hash=transition.edition.config_hash,
-            payload={
-                "previous_version": transition.previous_version,
-                "new_version": transition.edition.version_num,
-                "target_version": target_version,
-                "invalidated_modules": list(transition.invalidated_modules),
-                "author": author,
-            },
-        )
-        out = transition.to_dict()
-        out["receipt_hash"] = receipt.entry_hash
-        return out
+        """Roll back to target_version, restore its regular windows, issue a rollback ticket.
+
+        The returned ``rollback_ticket`` explains the effective safety windows and the
+        alias/window diff that changes retrieval results, and carries the targeted
+        recommendation-hold plan for searches that must be suspended after rollback.
+        """
+        with self._config_lock:
+            transition = self.lexicon_hub.rollback_edition(
+                expected_version=expected_version,
+                target_version=target_version,
+                author=author,
+                note=note,
+            )
+
+            from_record = self.lexicon_hub.get_edition(transition.previous_version)
+            target_record = self.lexicon_hub.get_edition(target_version)
+            from_windows = self.lexicon_hub.get_edition_windows(transition.previous_version)
+            target_windows = self.lexicon_hub.get_edition_windows(target_version)
+
+            ticket = build_rollback_ticket(
+                author=author,
+                note=note,
+                from_record=from_record,
+                target_record=target_record,
+                active_record=transition.edition,
+                from_windows=from_windows,
+                target_windows=target_windows,
+                assessment_utc=assessment_utc,
+            )
+            self.rollback_ticket_repo.save_ticket(ticket)
+            self.recommendation_holds.add(ticket.recommendation_holds)
+
+            receipt = self.receipt_log.append_receipt(
+                event_type="LEXICON_ROLLBACK",
+                config_hash=transition.edition.config_hash,
+                payload={
+                    "previous_version": transition.previous_version,
+                    "new_version": transition.edition.version_num,
+                    "target_version": target_version,
+                    "edition_tag": transition.edition.edition_tag,
+                    "invalidated_modules": list(transition.invalidated_modules),
+                    "author": author,
+                    "ticket_id": ticket.ticket_id,
+                    "hold_count": len(ticket.recommendation_holds),
+                    "suspended_search_terms": list(ticket.suspended_search_terms),
+                    "effective_window_ids": [w["window_id"] for w in ticket.effective_safety_windows],
+                },
+            )
+            out = transition.to_dict()
+            out["receipt_hash"] = receipt.entry_hash
+            ticket_dict = ticket.to_dict()
+            out["rollback_ticket"] = ticket_dict
+            # Semantic alias for callers that refer to the artifact as a rollback order (回滚单).
+            out["rollback_order"] = ticket_dict
+            return out
 
     def run_probe(
         self,

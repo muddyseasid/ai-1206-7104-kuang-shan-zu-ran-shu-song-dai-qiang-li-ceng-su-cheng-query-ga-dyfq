@@ -43,9 +43,62 @@ CREATE TABLE IF NOT EXISTS safety_windows (
     allowed_grades_json TEXT NOT NULL,
     start_utc TEXT NOT NULL,
     end_utc TEXT NOT NULL,
+    window_kind TEXT NOT NULL DEFAULT 'regular',
     edition_version INTEGER NOT NULL,
     priority INTEGER NOT NULL
 );
+
+-- Per-edition immutable safety-window snapshots. A rollback restores the target
+-- edition's own regular windows (with their original [start, end) periods).
+CREATE TABLE IF NOT EXISTS lexicon_edition_windows (
+    version_num INTEGER NOT NULL,
+    window_id TEXT NOT NULL,
+    mine_domain TEXT NOT NULL,
+    rule_code TEXT NOT NULL,
+    max_surface_ohm REAL NOT NULL,
+    allowed_grades_json TEXT NOT NULL,
+    start_utc TEXT NOT NULL,
+    end_utc TEXT NOT NULL,
+    window_kind TEXT NOT NULL DEFAULT 'regular',
+    edition_version INTEGER NOT NULL,
+    priority INTEGER NOT NULL,
+    PRIMARY KEY (version_num, window_id)
+);
+
+-- Immutable rollback orders (回滚单) issued by /api/lexicon/rollback.
+CREATE TABLE IF NOT EXISTS rollback_tickets (
+    ticket_id TEXT PRIMARY KEY,
+    ticket_json TEXT NOT NULL,
+    from_version INTEGER NOT NULL,
+    target_version INTEGER NOT NULL,
+    active_version INTEGER NOT NULL,
+    config_hash TEXT NOT NULL,
+    author TEXT NOT NULL,
+    issued_utc TEXT NOT NULL
+);
+
+-- Targeted recommendation-suspension judgments derived from rollback gap analysis.
+CREATE TABLE IF NOT EXISTS recommendation_holds (
+    hold_id TEXT PRIMARY KEY,
+    ticket_id TEXT NOT NULL,
+    hold_key TEXT NOT NULL,
+    scope_type TEXT NOT NULL,
+    reason_code TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ACTIVE',
+    mine_domains_json TEXT NOT NULL,
+    match_terms_json TEXT NOT NULL,
+    affected_grades_json TEXT NOT NULL,
+    valid_start_utc TEXT,
+    valid_end_utc TEXT,
+    source_window_id TEXT,
+    source_alias_src TEXT,
+    created_utc TEXT NOT NULL,
+    lifted_utc TEXT,
+    lift_reason TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_recommendation_holds_status
+    ON recommendation_holds(status);
 
 CREATE TABLE IF NOT EXISTS receipt_chain (
     seq_no INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -153,10 +206,31 @@ class BeltSqliteStore:
                 if conn.in_transaction:
                     conn.execute("COMMIT;")
 
+    @contextmanager
+    def read_snapshot(self) -> Iterator[sqlite3.Connection]:
+        """Yield a connection inside a deferred read transaction with one consistent snapshot."""
+        with self.connection() as conn:
+            conn.execute("BEGIN;")
+            try:
+                yield conn
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK;")
+                raise
+            else:
+                if conn.in_transaction:
+                    conn.execute("COMMIT;")
+
     def initialize_schema(self) -> None:
         """Create required schema tables if not already present."""
         with self.connection() as conn:
             conn.executescript(SCHEMA_DDL)
+            # Forward migration for databases created before window_kind existed.
+            window_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(safety_windows);").fetchall()}
+            if "window_kind" not in window_cols:
+                conn.execute(
+                    "ALTER TABLE safety_windows ADD COLUMN window_kind TEXT NOT NULL DEFAULT 'regular';"
+                )
 
     def close(self) -> None:
         """Close persistent in-memory connection if open."""

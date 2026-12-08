@@ -81,3 +81,30 @@ class EditionTransitionResult:
             "previous_config_hash": self.previous_config_hash,
             "invalidated_modules": list(self.invalidated_modules),
         }
+
+
+@dataclass(frozen=True)
+class ActiveConfigSnapshot:
+    """One atomic, version-pinned view of the active configuration.
+
+    A single retrieval transaction loads the active pointer, the edition payload
+    (aliases + cover compounds) and that edition's safety-window snapshot, so a
+    concurrent rollback can never make one rewrite mix payload from one version
+    with windows from another. Every downstream artifact (rewrite tree, gate
+    decision, audit receipt) stamps ``config_hash`` from this same snapshot.
+    """
+
+    version_num: int
+    edition_tag: str
+    config_hash: str
+    payload: dict[str, Any]
+    windows: tuple[dict[str, Any], ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version_num": self.version_num,
+            "edition_tag": self.edition_tag,
+            "config_hash": self.config_hash,
+            "payload": self.payload,
+            "safety_windows": list(self.windows),
+        }

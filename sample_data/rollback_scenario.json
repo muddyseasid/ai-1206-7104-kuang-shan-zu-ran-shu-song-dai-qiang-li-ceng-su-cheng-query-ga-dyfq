@@ -1,0 +1,97 @@
+{
+  "scenario_id": "ROLLBACK-EMERGENCY-REPAIR-202612",
+  "description": "抢修期间发布 v2：新增临时禁令窗与仅以新版俗称登记的禁用覆胶；回滚到 v1 后，回滚单须恢复 v1 常规安全窗、给出差异并精确判定暂缓推荐的检索，不得整矿停推。",
+  "today_utc": "2026-12-08T10:00:00Z",
+  "target_version": 1,
+  "rollback_author": "mine-safety-duty-officer",
+  "rollback_note": "紧急回滚 v2：临时禁令与新版俗称登记存在误配，按 v1 常规安全窗恢复拦截并生成暂缓清单",
+  "added_aliases": [
+    {
+      "src": "抢修黑胶",
+      "dst": "SBR普通非阻燃覆胶",
+      "weight": 0.98,
+      "safety_class": "GB_ORDINARY",
+      "category": "cover"
+    }
+  ],
+  "temporary_windows": [
+    {
+      "window_id": "WIN-UG-EMERG-BAN-202612",
+      "mine_domain": "underground_gassy",
+      "rule_code": "EMERGENCY_REPAIR_BAN_COUNTERFEIT_MT914",
+      "max_surface_ohm": 300000000.0,
+      "allowed_grades": ["MT668", "PVG"],
+      "start_utc": "2026-12-07T00:00:00Z",
+      "end_utc": "2026-12-12T00:00:00Z",
+      "window_kind": "temporary",
+      "priority": 200,
+      "note": "批次假冒 MT914/PVC 期间，瓦斯矿井下仅放行已核验的 MT668 钢丝绳芯与 PVG 整芯抢修带"
+    }
+  ],
+  "probe_queries": [
+    {
+      "case_id": "Q-NEW-SLANG-LOST",
+      "query": "ST2500 钢丝带 抢修黑胶 8+6",
+      "mine_zone": "underground_gassy",
+      "eval_utc": "2026-12-08T10:00:00Z",
+      "expect_suspended": true,
+      "expect_reason_code": "NEW_COMMON_NAME_ALIAS_LOST",
+      "note": "新版俗称只在 v2 登记，回滚后命中俗称暂缓推荐，防止漏拦"
+    },
+    {
+      "case_id": "Q-MT914-GRADE-DELTA",
+      "query": "6层NN200阻燃输送带 MT914 6+4",
+      "mine_zone": "underground_gassy",
+      "eval_utc": "2026-12-08T10:00:00Z",
+      "surface_resistance_ohm": 45000000.0,
+      "expect_suspended": true,
+      "expect_reason_code": "TEMPORARY_PROHIBITION_WINDOW_REMOVED",
+      "note": "临时禁令期内 MT914 被禁、v1 常规窗允许；回滚后该等级增量须暂缓"
+    },
+    {
+      "case_id": "Q-EMERGENCY-REPAIR-MT668-OK",
+      "query": "ST2500 钢丝带 MT668 8+6",
+      "mine_zone": "underground_gassy",
+      "eval_utc": "2026-12-08T10:00:00Z",
+      "surface_resistance_ohm": 25000000.0,
+      "expect_suspended": false,
+      "expect_safety_allowed": true,
+      "note": "抢修所需 MT668 钢丝绳芯带仍在恢复的常规窗与临时窗允许集内，不得整矿停推"
+    },
+    {
+      "case_id": "Q-AFTER-BAN-PERIOD-MT914-OK",
+      "query": "6层NN200阻燃输送带 MT914 6+4",
+      "mine_zone": "underground_gassy",
+      "eval_utc": "2026-12-13T10:00:00Z",
+      "surface_resistance_ohm": 45000000.0,
+      "expect_suspended": false,
+      "expect_safety_allowed": true,
+      "note": "已超出临时禁令原时段，等级增量时效失效，按 v1 常规窗正常推荐"
+    },
+    {
+      "case_id": "Q-SURFACE-SLANG-NOT-HELD",
+      "query": "抢修黑胶 耐热覆胶",
+      "mine_zone": "surface_coking",
+      "eval_utc": "2026-12-08T10:00:00Z",
+      "expect_suspended": false,
+      "note": "俗称缺失暂缓范围仅限井下三域；地面焦化域按其常规窗评估"
+    }
+  ],
+  "invalid_publish_attempts": [
+    {
+      "case_id": "OVERLAP-REGULAR-SAME-DOMAIN",
+      "windows": [
+        {"window_id": "WIN-REG-A", "mine_domain": "underground_gassy", "rule_code": "R-A", "max_surface_ohm": 300000000.0, "allowed_grades": ["MT914"], "start_utc": "2026-01-01T00:00:00Z", "end_utc": "2027-01-01T00:00:00Z", "window_kind": "regular", "priority": 100},
+        {"window_id": "WIN-REG-B", "mine_domain": "underground_gassy", "rule_code": "R-B", "max_surface_ohm": 300000000.0, "allowed_grades": ["MT668"], "start_utc": "2026-06-01T00:00:00Z", "end_utc": "2026-12-31T00:00:00Z", "window_kind": "regular", "priority": 120}
+      ],
+      "expect_reason_code": "SAFETY_WINDOW_REGULAR_OVERLAP"
+    },
+    {
+      "case_id": "INVERTED-BOUNDS",
+      "windows": [
+        {"window_id": "WIN-REG-C", "mine_domain": "underground_main_haulage", "rule_code": "R-C", "max_surface_ohm": 300000000.0, "allowed_grades": ["MT668"], "start_utc": "2026-07-01T00:00:00Z", "end_utc": "2026-06-01T00:00:00Z", "window_kind": "regular", "priority": 100}
+      ],
+      "expect_reason_code": "SAFETY_WINDOW_BOUNDS_INVERTED"
+    }
+  ]
+}

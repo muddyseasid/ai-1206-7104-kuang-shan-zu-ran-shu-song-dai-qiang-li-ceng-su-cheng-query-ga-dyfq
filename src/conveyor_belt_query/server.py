@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from conveyor_belt_query.antistatic_gate import PolicyWindowTimestampError
+from conveyor_belt_query.antistatic_gate import PolicyWindowTimestampError, SafetyWindowPublishError
 from conveyor_belt_query.belt_engine import ConveyorBeltEngine
 from conveyor_belt_query.belt_rank_cal import CalibrationInputError
 from conveyor_belt_query.cover_lexicon_hub import EditionNotFoundError, StaleEditionError
@@ -193,11 +193,15 @@ class BeltHttpApp:
                     raise RequestValidationError("Field 'target_version' must be a positive integer")
                 author = _require_non_empty_str(body, "author")
                 note = str(body.get("note", ""))
+                assessment_utc = body.get("assessment_utc")
+                if assessment_utc is not None and not isinstance(assessment_utc, str):
+                    raise RequestValidationError("Field 'assessment_utc' must be an ISO-8601 string")
                 return HTTPStatus.OK, self.engine.rollback_lexicon(
                     expected_version=expected_v,
                     target_version=target_v,
                     author=author,
                     note=note,
+                    assessment_utc=assessment_utc,
                 )
 
             if upper_method == "POST" and path == "/api/belt/probe":
@@ -219,6 +223,12 @@ class BeltHttpApp:
             }
         except EditionNotFoundError as exc:
             return HTTPStatus.NOT_FOUND, {"error": str(exc), "reason_code": "EDITION_NOT_FOUND"}
+        except SafetyWindowPublishError as exc:
+            return HTTPStatus.BAD_REQUEST, {
+                "error": str(exc),
+                "reason_code": exc.reason_code,
+                **exc.to_dict(),
+            }
         except (
             RequestValidationError,
             BeltSpecParseError,

@@ -22,6 +22,38 @@ class PolicyWindowTimestampError(ValueError):
     """Raised when a policy window timestamp lacks explicit timezone or is malformed."""
 
 
+class SafetyWindowPublishError(ValueError):
+    """Raised when a regular safety window set is rejected at publish time.
+
+    Carries a stable machine-readable ``reason_code`` so the HTTP layer can return
+    a precise 400 payload (e.g. ``SAFETY_WINDOW_REGULAR_OVERLAP``).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        reason_code: str,
+        window_id: str | None = None,
+        details: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
+        self.window_id = window_id
+        self.details: dict[str, object] = dict(details or {})
+
+    def to_dict(self) -> dict[str, object]:
+        payload: dict[str, object] = {"reason_code": self.reason_code}
+        if self.window_id is not None:
+            payload["window_id"] = self.window_id
+        payload.update(self.details)
+        return payload
+
+
+WINDOW_KIND_REGULAR = "regular"
+WINDOW_KIND_TEMPORARY = "temporary"
+VALID_WINDOW_KINDS = frozenset({WINDOW_KIND_REGULAR, WINDOW_KIND_TEMPORARY})
+
+
 @dataclass(frozen=True)
 class SafetyPolicyWindow:
     """Time-bounded antistatic/flame-retardant policy rule over UTC [start, end)."""

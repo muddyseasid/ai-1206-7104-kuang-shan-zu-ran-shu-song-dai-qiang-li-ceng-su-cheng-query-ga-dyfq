@@ -52,11 +52,17 @@ def _build_parser() -> argparse.ArgumentParser:
     lex_pub.add_argument("--note", default="")
     lex_pub.add_argument("--tag", default=None)
 
-    lex_rb = lex_sub.add_parser("rollback", help="Roll back active lexicon to target version")
+    lex_rb = lex_sub.add_parser("rollback", help="Roll back active lexicon to target version and print the rollback order")
     lex_rb.add_argument("--expected-version", type=int, required=True)
     lex_rb.add_argument("--target-version", type=int, required=True)
     lex_rb.add_argument("--author", default="cli-operator")
     lex_rb.add_argument("--note", default="")
+    lex_rb.add_argument("--assessment-utc", default=None, help="Optional assessment UTC ISO-8601 timestamp for the rollback ticket")
+
+    lex_tickets = lex_sub.add_parser("tickets", help="List persisted rollback orders (回滚单)")
+    lex_tickets.add_argument("--limit", type=int, default=20)
+
+    lex_sub.add_parser("holds", help="List active targeted recommendation holds after rollbacks")
 
     prb = sub.add_parser("probe", help="Run offline retrieval probe metrics (MRR, NDCG@k, Recall@k)")
     prb.add_argument("--cases-file", default=None, help="Optional JSON cases file path")
@@ -87,6 +93,10 @@ def run_cli(argv: Sequence[str] | None = None) -> tuple[int, dict[str, Any]]:
         if args.command == "lexicon":
             if args.lex_action == "state":
                 return 0, engine.get_lexicon_state()
+            if args.lex_action == "tickets":
+                return 0, {"rollback_tickets": engine.list_rollback_tickets(limit=args.limit)}
+            if args.lex_action == "holds":
+                return 0, {"active_recommendation_holds": engine.list_active_recommendation_holds()}
             if args.lex_action == "publish":
                 payload = json.loads(Path(args.payload_file).read_text(encoding="utf-8"))
                 return 0, engine.publish_lexicon(
@@ -102,6 +112,7 @@ def run_cli(argv: Sequence[str] | None = None) -> tuple[int, dict[str, Any]]:
                     target_version=args.target_version,
                     author=args.author,
                     note=args.note,
+                    assessment_utc=args.assessment_utc,
                 )
         if args.command == "probe":
             cases = None
@@ -110,7 +121,11 @@ def run_cli(argv: Sequence[str] | None = None) -> tuple[int, dict[str, Any]]:
             return 0, engine.run_probe(cases=cases, k=args.k)
         return 2, {"error": f"Unknown command: {args.command}"}
     except (StaleEditionError, EditionNotFoundError, ValueError, OSError) as exc:
-        return 1, {"error": str(exc), "error_type": type(exc).__name__}
+        payload: dict[str, Any] = {"error": str(exc), "error_type": type(exc).__name__}
+        reason_code = getattr(exc, "reason_code", None)
+        if reason_code:
+            payload["reason_code"] = reason_code
+        return 1, payload
     finally:
         engine.close()
 

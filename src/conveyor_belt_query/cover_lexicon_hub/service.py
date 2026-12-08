@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from conveyor_belt_query.antistatic_gate import validate_publish_windows
 from conveyor_belt_query.belt_sqlite_store import BeltSqliteStore, canonical_sha256, utc_now_iso
 from conveyor_belt_query.cover_lexicon_hub.contracts import (
+    ActiveConfigSnapshot,
     EditionNotFoundError,
     EditionTransitionResult,
     InvalidationCallback,
@@ -30,6 +32,23 @@ def compute_lexicon_config_hash(
         }
     )
     return digest[:16]
+
+
+def window_row_to_dict(r: Any) -> dict[str, Any]:
+    """Map a safety_windows / lexicon_edition_windows SQLite row to a plain window dict."""
+    keys = r.keys() if hasattr(r, "keys") else ()
+    return {
+        "window_id": r["window_id"],
+        "mine_domain": r["mine_domain"],
+        "rule_code": r["rule_code"],
+        "max_surface_ohm": float(r["max_surface_ohm"]),
+        "allowed_grades": json.loads(r["allowed_grades_json"]),
+        "start_utc": r["start_utc"],
+        "end_utc": r["end_utc"],
+        "window_kind": str(r["window_kind"]) if "window_kind" in keys and r["window_kind"] is not None else "regular",
+        "edition_version": int(r["edition_version"]),
+        "priority": int(r["priority"]),
+    }
 
 
 class CoverLexiconHub:
@@ -69,7 +88,8 @@ class CoverLexiconHub:
                 "aliases": list(seed_payload.get("aliases", [])),
                 "cover_compounds": dict(seed_payload.get("cover_compounds", {})),
             }
-            config_hash = compute_lexicon_config_hash(version_num, norm_payload, safety_windows)
+            seed_windows = validate_publish_windows(safety_windows)
+            config_hash = compute_lexicon_config_hash(version_num, norm_payload, seed_windows)
             now_utc = utc_now_iso()
 
             conn.execute(
@@ -99,7 +119,8 @@ class CoverLexiconHub:
                 """,
                 (version_num, edition_tag, config_hash, now_utc),
             )
-            self._replace_windows_conn(conn, safety_windows, version_num)
+            self._replace_windows_conn(conn, seed_windows, version_num)
+            self._snapshot_windows_conn(conn, version_num, seed_windows)
             return self._load_edition_conn(conn, version_num)
 
     def get_active_edition(self) -> LexiconEditionRecord:
@@ -126,20 +147,73 @@ class CoverLexiconHub:
             rows = conn.execute(
                 "SELECT * FROM safety_windows ORDER BY priority DESC, window_id ASC;"
             ).fetchall()
-            return [
-                {
-                    "window_id": r["window_id"],
-                    "mine_domain": r["mine_domain"],
-                    "rule_code": r["rule_code"],
-                    "max_surface_ohm": float(r["max_surface_ohm"]),
-                    "allowed_grades": json.loads(r["allowed_grades_json"]),
-                    "start_utc": r["start_utc"],
-                    "end_utc": r["end_utc"],
-                    "edition_version": int(r["edition_version"]),
-                    "priority": int(r["priority"]),
-                }
-                for r in rows
-            ]
+            return [window_row_to_dict(r) for r in rows]
+
+    def get_edition(self, version_num: int) -> LexiconEditionRecord:
+        """Fetch an immutable edition record by version number."""
+        with self.store.connection() as conn:
+            return self._load_edition_conn(conn, version_num)
+
+    def get_edition_windows(self, version_num: int) -> list[dict[str, Any]]:
+        """Return the safety-window snapshot registered for a specific edition.
+
+        Falls back to the live ``safety_windows`` table for databases created
+        before per-edition snapshots existed.
+        """
+        with self.store.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM lexicon_edition_windows "
+                "WHERE version_num = ? ORDER BY window_id ASC;",
+                (version_num,),
+            ).fetchall()
+            if rows:
+                return [window_row_to_dict(r) for r in rows]
+            live_rows = conn.execute(
+                "SELECT * FROM safety_windows ORDER BY priority DESC, window_id ASC;"
+            ).fetchall()
+            return [window_row_to_dict(r) for r in live_rows]
+
+    def load_active_config_snapshot(self) -> ActiveConfigSnapshot:
+        """Load pointer + active edition payload + its window snapshot in one read tx.
+
+        This pins a single configuration version for the whole retrieval request so
+        concurrent rollback/publish cannot interleave payload and windows reads.
+        """
+        with self.store.read_snapshot() as conn:
+            ptr = conn.execute(
+                "SELECT active_version, edition_tag, config_hash "
+                "FROM lexicon_active_pointer WHERE singleton_id = 1;"
+            ).fetchone()
+            if ptr is None:
+                raise EditionNotFoundError("Lexicon store has not been seeded")
+            version_num = int(ptr["active_version"])
+            row = conn.execute(
+                "SELECT payload_json, config_hash FROM lexicon_editions WHERE version_num = ?;",
+                (version_num,),
+            ).fetchone()
+            if row is None:
+                raise EditionNotFoundError(f"Active edition v{version_num} not found")
+            win_rows = conn.execute(
+                "SELECT * FROM lexicon_edition_windows WHERE version_num = ? ORDER BY window_id ASC;",
+                (version_num,),
+            ).fetchall()
+            if win_rows:
+                windows = tuple(window_row_to_dict(r) for r in win_rows)
+            else:
+                live_rows = conn.execute(
+                    "SELECT * FROM safety_windows ORDER BY priority DESC, window_id ASC;"
+                ).fetchall()
+                windows = tuple(window_row_to_dict(r) for r in live_rows)
+            payload = json.loads(row["payload_json"])
+            config_hash = str(row["config_hash"])
+            edition_tag = str(ptr["edition_tag"])
+        return ActiveConfigSnapshot(
+            version_num=version_num,
+            edition_tag=edition_tag,
+            config_hash=config_hash,
+            payload=payload,
+            windows=windows,
+        )
 
     def publish_edition(
         self,
@@ -155,6 +229,11 @@ class CoverLexiconHub:
             "aliases": list(payload.get("aliases", [])),
             "cover_compounds": dict(payload.get("cover_compounds", {})),
         }
+        # Reject invalid regular window sets (same-domain overlap / inverted bounds)
+        # before taking the write lock or mutating any edition state.
+        validated_windows = (
+            validate_publish_windows(safety_windows) if safety_windows is not None else None
+        )
         now_utc = utc_now_iso()
 
         with self.store.begin_immediate() as conn:
@@ -173,23 +252,14 @@ class CoverLexiconHub:
             tag = edition_tag or f"edition-v{next_version}"
 
             if safety_windows is None:
+                # No window patch: carry the currently effective windows forward,
+                # preserving their original provenance (edition_version/kind/times).
                 win_rows = conn.execute("SELECT * FROM safety_windows;").fetchall()
-                windows_list = [
-                    {
-                        "window_id": r["window_id"],
-                        "mine_domain": r["mine_domain"],
-                        "rule_code": r["rule_code"],
-                        "max_surface_ohm": float(r["max_surface_ohm"]),
-                        "allowed_grades": json.loads(r["allowed_grades_json"]),
-                        "start_utc": r["start_utc"],
-                        "end_utc": r["end_utc"],
-                        "edition_version": next_version,
-                        "priority": int(r["priority"]),
-                    }
-                    for r in win_rows
-                ]
+                windows_list = [window_row_to_dict(r) for r in win_rows]
             else:
-                windows_list = [dict(w, edition_version=next_version) for w in safety_windows]
+                windows_list = [
+                    dict(w, edition_version=next_version) for w in validated_windows
+                ]
 
             new_hash = compute_lexicon_config_hash(next_version, norm_payload, windows_list)
             conn.execute(
@@ -224,6 +294,7 @@ class CoverLexiconHub:
                 (next_version, tag, new_hash, now_utc),
             )
             self._replace_windows_conn(conn, windows_list, next_version)
+            self._snapshot_windows_conn(conn, next_version, windows_list)
             new_record = self._load_edition_conn(conn, next_version)
 
         invalidated = self._broadcast_invalidation(
@@ -277,22 +348,22 @@ class CoverLexiconHub:
             next_version = int(max_row["max_v"]) + 1
             tag = f"rollback-to-v{target_version}-as-v{next_version}"
 
-            win_rows = conn.execute("SELECT * FROM safety_windows;").fetchall()
-            windows_list = [
-                {
-                    "window_id": r["window_id"],
-                    "mine_domain": r["mine_domain"],
-                    "rule_code": r["rule_code"],
-                    "max_surface_ohm": float(r["max_surface_ohm"]),
-                    "allowed_grades": json.loads(r["allowed_grades_json"]),
-                    "start_utc": r["start_utc"],
-                    "end_utc": r["end_utc"],
-                    "edition_version": next_version,
-                    "priority": int(r["priority"]),
-                }
-                for r in win_rows
-            ]
-            new_hash = compute_lexicon_config_hash(next_version, target_payload, windows_list)
+            # Restore the TARGET edition's regular safety windows exactly as
+            # registered: same window ids, domains, grades, priority and the
+            # original UTC [start, end) periods. The currently live windows (which
+            # may contain newer temporary prohibitions) are replaced.
+            target_win_rows = conn.execute(
+                "SELECT * FROM lexicon_edition_windows WHERE version_num = ? ORDER BY window_id ASC;",
+                (target_version,),
+            ).fetchall()
+            if target_win_rows:
+                windows_list = [window_row_to_dict(r) for r in target_win_rows]
+            else:
+                # Backward-compatible fallback for stores without per-edition snapshots.
+                live_win_rows = conn.execute("SELECT * FROM safety_windows;").fetchall()
+                windows_list = [window_row_to_dict(r) for r in live_win_rows]
+            restored_windows = [dict(w) for w in windows_list]
+            new_hash = compute_lexicon_config_hash(next_version, target_payload, restored_windows)
 
             conn.execute(
                 "UPDATE lexicon_editions SET status = 'ROLLED_BACK' WHERE version_num = ?;",
@@ -326,6 +397,7 @@ class CoverLexiconHub:
                 (next_version, tag, new_hash, now_utc),
             )
             self._replace_windows_conn(conn, windows_list, next_version)
+            self._snapshot_windows_conn(conn, next_version, windows_list)
             new_record = self._load_edition_conn(conn, next_version)
 
         invalidated = self._broadcast_invalidation(
@@ -361,8 +433,9 @@ class CoverLexiconHub:
                 """
                 INSERT INTO safety_windows (
                     window_id, mine_domain, rule_code, max_surface_ohm,
-                    allowed_grades_json, start_utc, end_utc, edition_version, priority
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    allowed_grades_json, start_utc, end_utc, window_kind,
+                    edition_version, priority
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     win["window_id"],
@@ -372,7 +445,40 @@ class CoverLexiconHub:
                     json.dumps(list(win["allowed_grades"]), ensure_ascii=False),
                     win["start_utc"],
                     win["end_utc"],
+                    str(win.get("window_kind", "regular") or "regular"),
                     int(win.get("edition_version", edition_version)),
+                    int(win.get("priority", 100)),
+                ),
+            )
+
+    def _snapshot_windows_conn(
+        self, conn: Any, version_num: int, windows: list[dict[str, Any]]
+    ) -> None:
+        """Persist the exact window set activated for one edition for later rollback restore."""
+        conn.execute(
+            "DELETE FROM lexicon_edition_windows WHERE version_num = ?;",
+            (version_num,),
+        )
+        for win in windows:
+            conn.execute(
+                """
+                INSERT INTO lexicon_edition_windows (
+                    version_num, window_id, mine_domain, rule_code, max_surface_ohm,
+                    allowed_grades_json, start_utc, end_utc, window_kind,
+                    edition_version, priority
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    version_num,
+                    win["window_id"],
+                    win["mine_domain"],
+                    win["rule_code"],
+                    float(win["max_surface_ohm"]),
+                    json.dumps(list(win["allowed_grades"]), ensure_ascii=False),
+                    win["start_utc"],
+                    win["end_utc"],
+                    str(win.get("window_kind", "regular") or "regular"),
+                    int(win.get("edition_version", version_num)),
                     int(win.get("priority", 100)),
                 ),
             )
