@@ -1,0 +1,30 @@
+[
+  {
+    "query_id": "EVAL-01",
+    "raw_query": "６层ＮＮ２００ 6+4 井下阻燃",
+    "baseline_ranked": ["SKU-NN200-4P-ORD", "SKU-EP150-6P-FR", "SKU-NN200-6P-MT914", "SKU-PVC800-FR"],
+    "rewritten_ranked": ["SKU-NN200-6P-MT914", "SKU-NN200-6P-CR-FR", "SKU-EP200-6P-MT914", "SKU-PVC800-FR"],
+    "relevant": {"SKU-NN200-6P-MT914": 2.0, "SKU-NN200-6P-CR-FR": 2.0}
+  },
+  {
+    "query_id": "EVAL-02",
+    "raw_query": "ST2500 钢丝带 MT668",
+    "baseline_ranked": ["SKU-ST1600-MT668", "SKU-ST2500-MT668", "SKU-ST2500-ORD"],
+    "rewritten_ranked": ["SKU-ST2500-MT668", "SKU-ST2500-STS-CR", "SKU-ST1600-MT668"],
+    "relevant": {"SKU-ST2500-MT668": 2.0, "SKU-ST2500-STS-CR": 1.0}
+  },
+  {
+    "query_id": "EVAL-03",
+    "raw_query": "双面覆盖整芯 PVG1000",
+    "baseline_ranked": ["SKU-PVC1000-FR", "SKU-EP300-4P-FR", "SKU-PVG1000-MT914"],
+    "rewritten_ranked": ["SKU-PVG1000-MT914", "SKU-PVC1000-FR", "SKU-EP300-4P-FR"],
+    "relevant": {"SKU-PVG1000-MT914": 2.0}
+  },
+  {
+    "query_id": "EVAL-04-EMPTY-POSITIVE",
+    "raw_query": "停产型号超低温硅胶带无库位",
+    "baseline_ranked": ["SKU-EP300-4P-FR", "SKU-ST1600-MT668"],
+    "rewritten_ranked": ["SKU-EP300-4P-FR", "SKU-ST1600-MT668"],
+    "relevant": {}
+  }
+]

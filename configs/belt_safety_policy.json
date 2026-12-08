@@ -1,0 +1,53 @@
+{
+  "policy_version": "2026.06",
+  "temperature_default": 1.15,
+  "ood_energy_threshold": -1.2,
+  "min_calibrated_confidence": 0.28,
+  "underground_max_surface_ohm": 300000000.0,
+  "safety_windows": [
+    {
+      "window_id": "WIN-UG-GASSY-2026H2",
+      "mine_domain": "underground_gassy",
+      "rule_code": "MT_UNDERGROUND_FR_MANDATORY",
+      "max_surface_ohm": 300000000.0,
+      "allowed_grades": ["MT914", "MT668", "PVG", "PVC"],
+      "start_utc": "2026-01-01T00:00:00Z",
+      "end_utc": "2027-01-01T00:00:00Z",
+      "edition_version": 1,
+      "priority": 100
+    },
+    {
+      "window_id": "WIN-UG-MAIN-2026H2",
+      "mine_domain": "underground_main_haulage",
+      "rule_code": "MT668_STEEL_CORD_OR_MT914",
+      "max_surface_ohm": 300000000.0,
+      "allowed_grades": ["MT668", "MT914", "PVG"],
+      "start_utc": "2026-01-01T08:00:00+08:00",
+      "end_utc": "2027-01-01T08:00:00+08:00",
+      "edition_version": 1,
+      "priority": 110
+    },
+    {
+      "window_id": "WIN-WASH-PLANT-2026",
+      "mine_domain": "coal_prep_plant",
+      "rule_code": "WASH_PLANT_FR_REQUIRED",
+      "max_surface_ohm": 300000000.0,
+      "allowed_grades": ["MT914", "MT668", "PVG", "PVC"],
+      "start_utc": "2026-01-01T00:00:00Z",
+      "end_utc": "2027-01-01T00:00:00Z",
+      "edition_version": 1,
+      "priority": 80
+    },
+    {
+      "window_id": "WIN-SURFACE-COKE-2026",
+      "mine_domain": "surface_coking",
+      "rule_code": "SURFACE_HEAT_RESISTANT_ALLOWED",
+      "max_surface_ohm": 1000000000000.0,
+      "allowed_grades": ["MT914", "MT668", "PVG", "PVC", "HEAT_T2", "HEAT_T3", "HEAT_T4", "GB_ORDINARY"],
+      "start_utc": "2026-01-01T00:00:00Z",
+      "end_utc": "2027-01-01T00:00:00Z",
+      "edition_version": 1,
+      "priority": 50
+    }
+  ]
+}

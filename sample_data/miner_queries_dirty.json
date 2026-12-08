@@ -1,0 +1,37 @@
+[
+  {
+    "case_id": "Q-BOM-CF-FULLWIDTH",
+    "description": "含UTF-8 BOM、零宽连接符(Cf)、全角数字与合并符号㎜的井下帆布检索词",
+    "raw_query": "\ufeff６层\u200bＮＮ２００\u200d阻燃输送带 6+4㎜ 🔥井下",
+    "mine_zone": "underground_gassy",
+    "surface_resistance_ohm": 45000000.0
+  },
+  {
+    "case_id": "Q-STEEL-CORD-ST2500",
+    "description": "大带强钢丝绳芯俗称与上下覆胶混写",
+    "raw_query": "ST\u200b2500 钢丝带 上8下6 MT668",
+    "mine_zone": "underground_main_haulage",
+    "surface_resistance_ohm": 25000000.0
+  },
+  {
+    "case_id": "Q-NON-FR-BLOCK",
+    "description": "企图将普通丁苯非阻燃胶带推荐至瓦斯矿井下巷道",
+    "raw_query": "5层EP300聚酯帆布 丁苯普通胶 6+3",
+    "mine_zone": "underground_gassy",
+    "surface_resistance_ohm": 85000000000.0
+  },
+  {
+    "case_id": "Q-EPDM-SURFACE-OK",
+    "description": "地面焦化车间耐高温三元乙丙覆胶输送带（非井下瓦斯区）",
+    "raw_query": "5层EP300聚酯帆布 三元乙丙耐热胶 T3 6+4",
+    "mine_zone": "surface_coking",
+    "surface_resistance_ohm": 50000000000.0
+  },
+  {
+    "case_id": "Q-OOD-NOISE",
+    "description": "与矿山输送带完全无关的分布外噪声查询",
+    "raw_query": "咖啡机密封圈 蓝牙耳机防尘塞",
+    "mine_zone": "coal_prep_plant",
+    "logits_override": [-12.0, -14.5, -18.0]
+  }
+]

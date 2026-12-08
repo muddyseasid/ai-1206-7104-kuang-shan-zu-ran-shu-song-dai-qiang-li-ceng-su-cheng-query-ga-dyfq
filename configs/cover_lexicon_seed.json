@@ -1,0 +1,31 @@
+{
+  "edition_tag": "seed-v1",
+  "version": 1,
+  "author": "coal-prep-lexicon-admin",
+  "note": "初始矿用阻燃输送带骨架俗称与耐热覆胶词典",
+  "aliases": [
+    {"src": "钢丝带", "dst": "钢丝绳芯输送带", "weight": 0.94, "safety_class": "MT668", "category": "carcass"},
+    {"src": "钢丝绳芯", "dst": "钢丝绳芯输送带", "weight": 0.97, "safety_class": "MT668", "category": "carcass"},
+    {"src": "ST强力带", "dst": "钢丝带", "weight": 0.91, "safety_class": "MT668", "category": "carcass"},
+    {"src": "钢丝绳芯输送带", "dst": "ST/S阻燃钢丝绳芯带", "weight": 0.92, "safety_class": "MT668", "category": "carcass"},
+    {"src": "尼龙帆布", "dst": "NN锦纶帆布", "weight": 0.95, "safety_class": "MT914", "category": "carcass"},
+    {"src": "NN帆布", "dst": "NN锦纶帆布", "weight": 0.96, "safety_class": "MT914", "category": "carcass"},
+    {"src": "NN锦纶帆布", "dst": "MT914分层织物阻燃带", "weight": 0.90, "safety_class": "MT914", "category": "carcass"},
+    {"src": "聚酯帆布", "dst": "EP聚酯阻燃帆布", "weight": 0.96, "safety_class": "MT914", "category": "carcass"},
+    {"src": "EP帆布", "dst": "EP聚酯阻燃帆布", "weight": 0.97, "safety_class": "MT914", "category": "carcass"},
+    {"src": "EP聚酯阻燃帆布", "dst": "MT914分层织物阻燃带", "weight": 0.91, "safety_class": "MT914", "category": "carcass"},
+    {"src": "整芯带", "dst": "PVG整芯阻燃带", "weight": 0.93, "safety_class": "PVG", "category": "carcass"},
+    {"src": "双面覆盖整芯", "dst": "PVG整芯阻燃带", "weight": 0.95, "safety_class": "PVG", "category": "carcass"},
+    {"src": "氯丁覆胶", "dst": "CR氯丁阻燃抗静电覆胶", "weight": 0.95, "safety_class": "MT914", "category": "cover"},
+    {"src": "CR阻燃胶", "dst": "CR氯丁阻燃抗静电覆胶", "weight": 0.96, "safety_class": "MT914", "category": "cover"},
+    {"src": "三元乙丙耐热胶", "dst": "EPDM耐高温覆胶", "weight": 0.94, "safety_class": "HEAT_T3", "category": "cover"},
+    {"src": "丁苯普通胶", "dst": "SBR普通非阻燃覆胶", "weight": 0.94, "safety_class": "GB_ORDINARY", "category": "cover"}
+  ],
+  "cover_compounds": {
+    "CR氯丁阻燃抗静电覆胶": {"flame_grade": "MT914", "max_temp_c": 120, "surface_ohm_typical": 45000000.0},
+    "ST/S阻燃钢丝绳芯带": {"flame_grade": "MT668", "max_temp_c": 110, "surface_ohm_typical": 30000000.0},
+    "PVG整芯阻燃带": {"flame_grade": "PVG", "max_temp_c": 95, "surface_ohm_typical": 60000000.0},
+    "EPDM耐高温覆胶": {"flame_grade": "HEAT_T3", "max_temp_c": 175, "surface_ohm_typical": 50000000000.0},
+    "SBR普通非阻燃覆胶": {"flame_grade": "GB_ORDINARY", "max_temp_c": 80, "surface_ohm_typical": 800000000000.0}
+  }
+}
